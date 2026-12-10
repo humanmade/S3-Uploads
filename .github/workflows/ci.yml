@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install dependencies
         run: docker run --rm -v $PWD:/code --entrypoint='' humanmade/plugin-tester:wp-6.8-php8.3 composer install --ignore-platform-reqs
