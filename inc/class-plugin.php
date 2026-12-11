@@ -675,11 +675,20 @@ class Plugin {
 	/**
 	 * Override the files used for wp_unique_filename() comparisons
 	 *
+	 * Only directories on the s3:// stream wrapper are handled here. Other
+	 * directories (for example a local directory another plugin points the
+	 * upload dir at) do not support wildcard listing, so they are left to core.
+	 *
 	 * @param array|null $files
 	 * @param string $dir
-	 * @return array
+	 * @param string $filename
+	 * @return array|null
 	 */
-	public function get_files_for_unique_filename_file_list( ?array $files, string $dir, string $filename ) : array {
+	public function get_files_for_unique_filename_file_list( ?array $files, string $dir, string $filename ) : ?array {
+		if ( strpos( $dir, 's3://' ) !== 0 ) {
+			return $files;
+		}
+
 		$name = pathinfo( $filename, PATHINFO_FILENAME );
 		// The s3:// streamwrapper support listing by partial prefixes with wildcards.
 		// For example, scandir( s3://bucket/2019/06/my-image* )
