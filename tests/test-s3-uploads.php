@@ -185,6 +185,47 @@ class Test_S3_Uploads extends WP_UnitTestCase {
 		$this->assertEquals( 'my-new-file.jpg', $filename );
 	}
 
+	function test_unique_filename_file_list_ignores_non_s3_directories() {
+		S3_Uploads\Plugin::get_instance()->setup();
+		$dir = get_temp_dir() . 's3-uploads-local-' . wp_generate_password( 6, false );
+		wp_mkdir_p( $dir );
+
+		$files = S3_Uploads\Plugin::get_instance()->get_files_for_unique_filename_file_list( null, $dir, 'my-file.jpg' );
+		$this->assertNull( $files, 'Local directories are left to core.' );
+
+		$files = S3_Uploads\Plugin::get_instance()->get_files_for_unique_filename_file_list( [ 'a.jpg' ], $dir, 'my-file.jpg' );
+		$this->assertSame( [ 'a.jpg' ], $files, 'A list from another filter is kept.' );
+
+		rmdir( $dir );
+	}
+
+	function test_wp_unique_filename_in_local_upload_directory() {
+		S3_Uploads\Plugin::get_instance()->setup();
+
+		// Another plugin may point the upload dir at a local directory (e.g. to keep some files off S3).
+		$local = untrailingslashit( get_temp_dir() ) . '/s3-uploads-local-' . wp_generate_password( 6, false );
+		$filter = function ( array $dirs ) use ( $local ) : array {
+			$dirs['path'] = $local . $dirs['subdir'];
+			$dirs['basedir'] = $local;
+			return $dirs;
+		};
+		add_filter( 'upload_dir', $filter, 20 );
+		$upload_dir = wp_upload_dir();
+		wp_mkdir_p( $upload_dir['path'] );
+		file_put_contents( $upload_dir['path'] . '/my-file-scaled.jpg', '' );
+
+		$filename = wp_unique_filename( $upload_dir['path'], 'my-file.jpg' );
+
+		unlink( $upload_dir['path'] . '/my-file-scaled.jpg' );
+		for ( $path = $upload_dir['path']; strpos( $path, $local ) === 0; $path = dirname( $path ) ) {
+			rmdir( $path );
+		}
+		remove_filter( 'upload_dir', $filter, 20 );
+
+		$this->assertStringStartsWith( $local, $upload_dir['path'] );
+		$this->assertEquals( 'my-file-1.jpg', $filename );
+	}
+
 	function test_get_attachment_files() {
 		S3_Uploads\Plugin::get_instance()->setup();
 		$upload_dir = wp_upload_dir();
