@@ -280,8 +280,16 @@ class Plugin {
 	 * @return array{bucket: string, key: string, query: string|null}|null
 	 */
 	public function get_s3_location_for_url( string $url ) : ?array {
-		$s3_url = 'https://' . $this->get_s3_bucket() . '.s3.amazonaws.com/';
-		if ( strpos( $url, $s3_url ) === 0 ) {
+		// Match the virtual-hosted-style S3 hostnames for this bucket:
+		//   https://{bucket}.s3.amazonaws.com/...                  (legacy global)
+		//   https://{bucket}.s3.{region}.amazonaws.com/...         (regional)
+		//   https://{bucket}.s3-{region}.amazonaws.com/...         (regional, dash form)
+		//   https://{bucket}.s3.dualstack.{region}.amazonaws.com/... (dual-stack)
+		// The regional form is what the AWS SDK signs against, so URLs
+		// derived from a presigned URL (e.g. image sub-sizes) arrive in
+		// that form and must resolve here or they stay unsigned.
+		$pattern = '#^https?://' . preg_quote( $this->get_s3_bucket(), '#' ) . '\.s3(?:[.-](?:dualstack\.)?[a-z0-9-]+)?\.amazonaws\.com/#i';
+		if ( preg_match( $pattern, $url ) ) {
 			$parsed = wp_parse_url( $url );
 			return [
 				'bucket' => $this->get_s3_bucket(),
