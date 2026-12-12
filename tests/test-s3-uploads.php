@@ -173,6 +173,27 @@ class Test_S3_Uploads extends WP_UnitTestCase {
 		$this->assertEquals( 'hmn-uploads', $uploads->get_s3_bucket() );
 	}
 
+	function test_get_s3_location_for_url_recognises_s3_hostnames() {
+		$uploads = new S3_Uploads\Plugin( 'hmn-uploads', S3_UPLOADS_KEY, S3_UPLOADS_SECRET, null, S3_UPLOADS_REGION );
+
+		$urls = [
+			'https://hmn-uploads.s3.amazonaws.com/uploads/2026/04/file.pdf',
+			'https://hmn-uploads.s3.eu-west-1.amazonaws.com/uploads/2026/04/file.pdf',
+			'https://hmn-uploads.s3-eu-west-1.amazonaws.com/uploads/2026/04/file.pdf',
+			'https://hmn-uploads.s3.dualstack.eu-west-1.amazonaws.com/uploads/2026/04/file.pdf',
+		];
+
+		foreach ( $urls as $url ) {
+			$location = $uploads->get_s3_location_for_url( $url );
+			$this->assertNotNull( $location, $url );
+			$this->assertEquals( 'hmn-uploads', $location['bucket'], $url );
+			$this->assertEquals( 'uploads/2026/04/file.pdf', $location['key'], $url );
+		}
+
+		// A different bucket's regional URL must not resolve.
+		$this->assertNull( $uploads->get_s3_location_for_url( 'https://other-bucket.s3.eu-west-1.amazonaws.com/uploads/file.pdf' ) );
+	}
+
 	function test_wp_unique_filename() {
 		S3_Uploads\Plugin::get_instance()->setup();
 		$upload_dir = wp_upload_dir();
