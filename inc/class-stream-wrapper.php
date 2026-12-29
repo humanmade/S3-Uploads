@@ -91,7 +91,7 @@ class Stream_Wrapper {
 	/** @var ?string Mode in which the stream was opened */
 	private $mode;
 
-	/** @var ?\Iterator Iterator used with opendir() related calls */
+	/** @var \Iterator<int, string>|null Filenames returned by readdir(). */
 	private $objectIterator;
 
 	/** @var ?string The bucket that was opened when opendir() was called */
@@ -625,8 +625,8 @@ class Stream_Wrapper {
 		//
 		// Anyone reading this far, brace yourselves for a mighty horrible hack.
 		$backtrace = debug_backtrace( 0, 3 ); // phpcs:ignore PHPCompatibility.FunctionUse.ArgumentFunctionsReportCurrentValue.NeedsInspection
-		if ( isset( $backtrace[1]['function'] )
-			&& $backtrace[1]['function'] === 'scandir'
+		$isScandir = ( $backtrace[1]['function'] ?? null ) === 'scandir';
+		if ( $isScandir
 			&& isset( $backtrace[2]['function'] )
 			&& $backtrace[2]['function'] === 'wp_unique_filename' && isset( $backtrace[2]['args'][1] )
 			&& isset( $op['Prefix'] )
@@ -637,25 +637,47 @@ class Stream_Wrapper {
 			$op['Prefix'] .= $name;
 		}
 
-		// Filter our "/" keys added by the console as directories, and ensure
-		// that if a filter function is provided that it passes the filter.
-		$this->objectIterator = \Aws\flatmap(
-			$this->getClient()->getPaginator( 'ListObjectsV2', $op ),
-			function ( Result $result ) use ( $filterFn ) {
-				/** @var list<S3ObjectResultArray> */
-				$contentsAndPrefixes = $result->search( '[Contents[], CommonPrefixes[]][]' );
-				// Filter out dir place holder keys and use the filter fn.
-				return array_filter(
-					$contentsAndPrefixes,
-					function ( $key ) use ( $filterFn ) {
-						return ( $filterFn === null || call_user_func( $filterFn, $key ) )
-							&& ( ! isset( $key['Key'] ) || substr( $key['Key'], -1, 1 ) !== '/' );
-					}
-				);
+		return $this->boolCall(
+			function () use ( $op, $filterFn, $isScandir ) {
+				$entries = $this->directoryEntries( $op, $filterFn );
+				if ( $isScandir ) {
+					// scandir() treats a failed read as end-of-directory. Finish the
+					// listing here so a later failed page can't return a partial list.
+					$this->objectIterator = new \ArrayIterator( iterator_to_array( $entries, false ) );
+				} else {
+					// Fetch the first page on open, but keep readdir() streaming.
+					$entries->rewind();
+					$this->objectIterator = $entries;
+				}
+				return true;
 			}
 		);
+	}
 
-		return true;
+	/**
+	 * Yield just the names, keeping object metadata in the bounded stat cache.
+	 *
+	 * @return \Generator<int, string>
+	 */
+	private function directoryEntries( array $op, ?callable $filterFn ) : \Generator {
+		/** @var Result $result */
+		foreach ( $this->getClient()->getPaginator( 'ListObjectsV2', $op ) as $result ) {
+			/** @var list<S3ObjectResultArray> */
+			$contentsAndPrefixes = $result->search( '[Contents[], CommonPrefixes[]][]' );
+			foreach ( $contentsAndPrefixes as $entry ) {
+				if ( $filterFn !== null && ! $filterFn( $entry ) ) {
+					continue;
+				}
+				// Skip the directory placeholders added by the S3 console.
+				if ( isset( $entry['Key'] ) && substr( $entry['Key'], -1 ) === '/' ) {
+					continue;
+				}
+				$name = $this->directoryEntryName( $entry );
+				if ( $name !== '' ) {
+					yield $name;
+				}
+			}
+		}
 	}
 
 	/**
@@ -676,16 +698,11 @@ class Stream_Wrapper {
 	 * @return bool true on success
 	 */
 	public function dir_rewinddir() {
-		return $this->boolCall(
-			function() {
-				if ( $this->openedPath === null ) {
-					return false;
-				}
-				$this->objectIterator = null;
-				$this->dir_opendir( $this->openedPath, null );
-				return true;
-			}
-		);
+		if ( $this->openedPath === null ) {
+			return false;
+		}
+		$this->objectIterator = null;
+		return $this->dir_opendir( $this->openedPath, null );
 	}
 
 	/**
@@ -696,20 +713,25 @@ class Stream_Wrapper {
 	 * @link http://www.php.net/manual/en/function.readdir.php
 	 */
 	public function dir_readdir() {
-		// Skip empty result keys
 		if ( ! $this->objectIterator || ! $this->objectIterator->valid() ) {
 			return false;
 		}
 
-		// First we need to create a cache key. This key is the full path to
-		// then object in s3: protocol://bucket/key.
-		// Next we need to create a result value. The result value is the
-		// current value of the iterator without the opened bucket prefix to
-		// emulate how readdir() works on directories.
-		// The cache key and result value will depend on if this is a prefix
-		// or a key.
-		/** @var S3ObjectResultArray */
-		$cur = $this->objectIterator->current();
+		$name = $this->objectIterator->current();
+		try {
+			$this->objectIterator->next();
+		} catch ( Exception $e ) {
+			// A later page failed on a streaming directory handle.
+			$this->objectIterator = null;
+			$this->triggerError( $e->getMessage() );
+		}
+		return $name;
+	}
+
+	/**
+	 * @param S3ObjectResultArray $cur
+	 */
+	private function directoryEntryName( array $cur ) : string {
 		if ( isset( $cur['Prefix'] ) ) {
 			// Include "directories". Be sure to strip a trailing "/"
 			// on prefixes.
@@ -725,16 +747,11 @@ class Stream_Wrapper {
 		// Cache the object data for quick url_stat lookups used with
 		// RecursiveDirectoryIterator.
 		$this->getCacheStorage()->set( $key, $stat );
-		$this->objectIterator->next();
 
 		// Remove the prefix from the result to emulate other stream wrappers.
-		$retVal = ( $this->openedBucketPrefix !== null && $this->openedBucketPrefix !== '' )
+		return ( $this->openedBucketPrefix !== null && $this->openedBucketPrefix !== '' )
 			? substr( $result, strlen( $this->openedBucketPrefix ) )
 			: $result;
-		if ( $retVal === '' ) {
-			$retVal = false;
-		}
-		return $retVal;
 	}
 
 	private function formatKey( string $key ) : string {
