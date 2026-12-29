@@ -155,4 +155,70 @@ class Test_S3_Uploads_Stream_Wrapper extends WP_UnitTestCase {
 			$files
 		);
 	}
+
+	private function mock_listing( ...$responses ) {
+		$handler = new Aws\MockHandler( $responses );
+		$client = new Aws\S3\S3Client( [
+			'region'      => 'us-east-1',
+			'version'     => 'latest',
+			'credentials' => false,
+			'handler'     => $handler,
+			'retries'     => 0,
+		] );
+		$plugin = $this->createMock( S3_Uploads\Plugin::class );
+		$plugin->method( 's3' )->willReturn( $client );
+		S3_Uploads\Stream_Wrapper::register( $plugin );
+		return $handler;
+	}
+
+	public function test_failed_listing_cannot_open_directory() {
+		$error = new Aws\S3\Exception\S3Exception( 'Cannot list bucket', new Aws\Command( 'ListObjectsV2' ) );
+		$this->mock_listing( $error, $error );
+
+		$this->assertFalse( @opendir( 's3://tests/uploads' ) );
+		$this->assertFalse( @scandir( 's3://tests/uploads' ) );
+	}
+
+	private function first_listing_page() {
+		return new Aws\Result( [
+			'Contents'              => [ [ 'Key' => 'uploads/first.txt' ] ],
+			'IsTruncated'           => true,
+			'NextContinuationToken' => 'next',
+		] );
+	}
+
+	public function test_scandir_does_not_return_a_partial_listing() {
+		$this->mock_listing(
+			$this->first_listing_page(),
+			new Aws\S3\Exception\S3Exception( 'Second page failed', new Aws\Command( 'ListObjectsV2' ) )
+		);
+
+		$this->assertFalse( @scandir( 's3://tests/uploads' ) );
+	}
+
+	public function test_readdir_stops_at_a_failed_page() {
+		$this->mock_listing(
+			$this->first_listing_page(),
+			new Aws\S3\Exception\S3Exception( 'Second page failed', new Aws\Command( 'ListObjectsV2' ) )
+		);
+
+		$dir = opendir( 's3://tests/uploads' );
+		$this->assertSame( 'first.txt', @readdir( $dir ) );
+		$this->assertFalse( readdir( $dir ) );
+		closedir( $dir );
+	}
+
+	public function test_opendir_still_streams_pages() {
+		$handler = $this->mock_listing(
+			$this->first_listing_page(),
+			new Aws\Result( [ 'CommonPrefixes' => [ [ 'Prefix' => 'uploads/subdir/' ] ] ] )
+		);
+
+		$dir = opendir( 's3://tests/uploads' );
+		$this->assertCount( 1, $handler );
+		$this->assertSame( 'first.txt', readdir( $dir ) );
+		$this->assertSame( 'subdir', readdir( $dir ) );
+		$this->assertFalse( readdir( $dir ) );
+		closedir( $dir );
+	}
 }
