@@ -4,7 +4,6 @@ namespace S3_Uploads;
 
 use Aws\CacheInterface;
 use Aws\LruArrayCache;
-use Aws\Result;
 use Aws\S3\Exception\S3Exception;
 use Aws\S3\S3ClientInterface;
 use Exception;
@@ -660,7 +659,7 @@ class Stream_Wrapper {
 	 * @return \Generator<int, string>
 	 */
 	private function directoryEntries( array $op, ?callable $filterFn ) : \Generator {
-		/** @var Result $result */
+		/** @var \Aws\Result $result */
 		foreach ( $this->getClient()->getPaginator( 'ListObjectsV2', $op ) as $result ) {
 			/** @var list<S3ObjectResultArray> */
 			$contentsAndPrefixes = $result->search( '[Contents[], CommonPrefixes[]][]' );
