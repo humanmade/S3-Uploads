@@ -159,6 +159,81 @@ class Test_S3_Uploads extends WP_UnitTestCase {
 		$this->assertTrue( file_exists( $wp_upload_dir['path'] . '/gdpr-pdf-106x150.jpg' ) );
 	}
 
+	public static function head_failures() {
+		return [
+			'connection failure' => [ null, false ],
+			'access denied'      => [ 403, false ],
+			'transient outage'   => [ 503, true ],
+		];
+	}
+
+	/**
+	 * @dataProvider head_failures
+	 */
+	public function test_upload_preserves_existing_object_when_head_fails( $status, $recover ) {
+		$plugin = S3_Uploads\Plugin::get_instance();
+		$plugin->setup();
+		$name = 'report-' . wp_generate_uuid4() . '.txt';
+		$first = wp_upload_bits( $name, null, 'first' );
+		$this->assertFalse( $first['error'] );
+
+		// Keep listing, reading and writing available while HeadObject fails.
+		$handlers = $plugin->s3()->getHandlerList();
+		$heads = 0;
+		$handlers->prependInit( Aws\Middleware::tap( function ( $command ) use ( $status, $recover, &$heads ) {
+			if ( $command->getName() !== 'HeadObject' ) {
+				return;
+			}
+			$heads++;
+			if ( $recover && $heads > 1 ) {
+				return;
+			}
+			$context = $status ? [ 'response' => new GuzzleHttp\Psr7\Response( $status ) ] : [];
+			throw new Aws\S3\Exception\S3Exception( 'HeadObject failed', $command, $context );
+		} ), 'fail-head' );
+		try {
+			$second = wp_upload_bits( $name, null, 'second' );
+		} finally {
+			$handlers->remove( 'fail-head' );
+		}
+
+		$this->assertSame( 2, $heads );
+		$this->assertFalse( $second['error'] );
+		$this->assertSame( 'first', file_get_contents( $first['file'] ) );
+		$this->assertNotSame( $first['file'], $second['file'] );
+		$this->assertSame( 'txt', pathinfo( $second['file'], PATHINFO_EXTENSION ) );
+		$this->assertSame( 'second', file_get_contents( $second['file'] ) );
+	}
+
+	public function test_upload_name_checks_only_retry_after_a_failure() {
+		$plugin = S3_Uploads\Plugin::get_instance();
+		$plugin->setup();
+		$dir = wp_upload_dir()['path'];
+		$name = wp_generate_uuid4() . '.txt';
+		$heads = 0;
+		$handlers = $plugin->s3()->getHandlerList();
+		$handlers->prependInit( Aws\Middleware::tap( function ( $command ) use ( &$heads ) {
+			if ( $command->getName() === 'HeadObject' && ++$heads === 2 ) {
+				throw new Aws\S3\Exception\S3Exception( 'Connection refused', $command );
+			}
+		} ), 'fail-second-head' );
+		try {
+			// A normal 404 needs no extra request. A 404 on retry is safe too.
+			$this->assertSame( $name, wp_unique_filename( $dir, $name ) );
+			$this->assertSame( 1, $heads );
+			$this->assertSame( $name, wp_unique_filename( $dir, $name ) );
+			$this->assertSame( 3, $heads );
+
+			$this->assertSame( $name, wp_unique_filename( sys_get_temp_dir(), $name ) );
+			$this->assertSame( 'custom.txt', wp_unique_filename( $dir, $name, static function () {
+				return 'custom.txt';
+			} ) );
+			$this->assertSame( 3, $heads );
+		} finally {
+			$handlers->remove( 'fail-second-head' );
+		}
+	}
+
 	function test_get_s3_bucket_location() {
 
 		$uploads = new S3_Uploads\Plugin( 'hmn-uploads', S3_UPLOADS_KEY, S3_UPLOADS_SECRET, null, S3_UPLOADS_REGION );

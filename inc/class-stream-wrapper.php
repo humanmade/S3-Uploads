@@ -448,24 +448,22 @@ class Stream_Wrapper {
 
 		return $this->boolCall(
 			function () use ( $parts, $path ) {
+				$client = $this->getClient();
 				try {
-					$result = $this->getClient()->headObject( $parts );
-					if ( substr( $parts['Key'], -1, 1 ) == '/' &&
-					$result['ContentLength'] == 0
-					) {
-						// Return as if it is a bucket to account for console
-						// bucket objects (e.g., zero-byte object "foo/")
-						return $this->formatUrlStat( $path );
-					} else {
-						// Attempt to stat and cache regular object
-						/** @var S3ObjectResultArray */
-						$result_array = $result->toArray();
-						return $this->formatUrlStat( $result_array );
+					$result = $client->headObject( $parts );
+				} catch ( Exception $e ) {
+					if ( ! ( $e instanceof S3Exception ) || $e->getStatusCode() !== 404 ) {
+						// file_exists() also returns false on error. Have WordPress
+						// verify its final choice for the rest of this request.
+						/** @var Plugin $plugin */
+						$plugin = $this->getOption( 'plugin' );
+						add_filter( 'wp_unique_filename', [ $plugin, 'verify_upload_filename' ], 10, 4 );
+						throw $e;
 					}
-				} catch ( S3Exception $e ) {
+
 					// Maybe this isn't an actual key, but a prefix. Do a prefix
 					// listing of objects to determine.
-					$result = $this->getClient()->listObjectsV2(
+					$result = $client->listObjectsV2(
 						[
 							'Bucket'  => $parts['Bucket'],
 							'Prefix'  => rtrim( $parts['Key'], '/' ) . '/',
@@ -477,6 +475,15 @@ class Stream_Wrapper {
 					}
 					return $this->formatUrlStat( $path );
 				}
+
+				// The S3 console creates a zero-byte object for a folder.
+				if ( substr( $parts['Key'], -1 ) === '/' && $result['ContentLength'] == 0 ) {
+					return $this->formatUrlStat( $path );
+				}
+
+				/** @var S3ObjectResultArray */
+				$result_array = $result->toArray();
+				return $this->formatUrlStat( $result_array );
 			}, $flags
 		);
 	}

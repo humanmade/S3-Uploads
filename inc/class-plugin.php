@@ -139,6 +139,7 @@ class Plugin {
 		remove_filter( 'wp_calculate_image_srcset', [ $this, 'add_s3_signed_params_to_attachment_image_srcset' ] );
 
 		remove_filter( 'wp_generate_attachment_metadata', [ $this, 'set_attachment_private_on_generate_attachment_metadata' ] );
+		remove_filter( 'wp_unique_filename', [ $this, 'verify_upload_filename' ] );
 	}
 
 	/**
@@ -670,6 +671,35 @@ class Plugin {
 		}
 
 		return $metadata;
+	}
+
+	/**
+	 * Recheck WordPress's choice after the stream wrapper failed to stat a key.
+	 *
+	 * @param callable|null $callback Custom callbacks choose their own filenames.
+	 */
+	public function verify_upload_filename( string $filename, string $ext, string $dir, $callback ) : string {
+		if ( is_callable( $callback ) ) {
+			return $filename;
+		}
+
+		$location = $this->get_s3_location_for_path( trailingslashit( $dir ) . $filename );
+		if ( ! $location ) {
+			return $filename;
+		}
+
+		try {
+			// The SDK returns false only for a 404 and rethrows other errors.
+			if ( ! $this->s3()->doesObjectExistV2( $location['bucket'], $location['key'] ) ) {
+				return $filename;
+			}
+		} catch ( Exception $e ) {
+			// The key may already exist. Use a fresh name below.
+		}
+
+		// WordPress may have lowercased the extension since it set $ext.
+		$name = pathinfo( $filename, PATHINFO_FILENAME );
+		return $name . '-' . wp_generate_uuid4() . substr( $filename, strlen( $name ) );
 	}
 
 	/**
