@@ -193,11 +193,18 @@ class Test_S3_Uploads extends WP_UnitTestCase {
 		} ), 'fail-head' );
 		try {
 			$second = wp_upload_bits( $name, null, 'second' );
+			$this->assertSame( 2, $heads );
+
+			// The wrapper also accepts S3://. WordPress lowercases the extension.
+			if ( ! $recover ) {
+				$candidate = wp_unique_filename( 'S3://tests/uploads', 'report.TXT' );
+				$this->assertStringStartsWith( 'report-', $candidate );
+				$this->assertStringEndsWith( '.txt', $candidate );
+			}
 		} finally {
 			$handlers->remove( 'fail-head' );
 		}
 
-		$this->assertSame( 2, $heads );
 		$this->assertFalse( $second['error'] );
 		$this->assertSame( 'first', file_get_contents( $first['file'] ) );
 		$this->assertNotSame( $first['file'], $second['file'] );

@@ -683,6 +683,10 @@ class Plugin {
 			return $filename;
 		}
 
+		// Match the scheme handling in Stream_Wrapper::url_stat() without changing the key.
+		if ( str_starts_with( $dir, 'S3://' ) ) {
+			$dir = 's3://' . substr( $dir, 5 );
+		}
 		$location = $this->get_s3_location_for_path( trailingslashit( $dir ) . $filename );
 		if ( ! $location ) {
 			return $filename;
